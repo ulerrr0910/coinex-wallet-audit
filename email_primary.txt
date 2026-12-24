@@ -1,0 +1,105 @@
+Subject: [Security Report] DApp Browser SSL Validation Bypass Enables MITM Transaction Signing — L2
+
+Dear CoinEx Wallet Security Team,
+
+I am reporting a security vulnerability in the CoinEx Wallet Android app's DApp browser that enables man-in-the-middle attacks leading to unauthorized transaction signing.
+
+---
+
+## Vulnerability: DApp Browser SSL Validation Bypass
+
+**Severity:** L2 (750–2,000 USDT)
+**App:** CoinEx Wallet (com.viabtc.wallet), version 4.25.3 (versionCode 4253)
+**Component:** DApp browser — Web3ViewClient
+
+### Description
+
+The DApp browser's WebViewClient (`Web3ViewClient.java`) overrides `onReceivedSslError()` and presents a dialog allowing users to bypass SSL certificate validation by clicking "Approve", which calls `sslErrorHandler.proceed()`. This allows the WebView to load content from servers with invalid or untrusted certificates.
+
+Combined with `cleartextTrafficPermitted="true"` in the app's network security configuration, a MITM attacker on the same network can serve a fraudulent DApp page that gains full access to the wallet's JavaScript signing bridge (`window.ethereum`), potentially leading to unauthorized transaction signing and fund theft.
+
+### Root Cause
+
+**1. SSL bypass (Web3ViewClient.java:76-103):**
+
+```java
+@Override
+public void onReceivedSslError(WebView webView, final SslErrorHandler sslErrorHandler, SslError sslError) {
+    try {
+        if (this.context == null) {
+            sslErrorHandler.cancel();
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(this.context);
+        builder.setMessage(this.context.getString(R.string.ssl_cert_invalid))
+            .setPositiveButton(this.context.getString(R.string.dialog_approve),
+                new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialogInterface, int i) {
+                        sslErrorHandler.proceed();  // ← bypasses SSL validation
+                        dialogInterface.dismiss();
+                    }
+                })
+            .setNegativeButton(this.context.getString(R.string.action_cancel), ...);
+        AlertDialog create = builder.create();
+        create.show();
+    } catch (Exception e) {
+        e.printStackTrace();
+    }
+}
+```
+
+**2. Cleartext traffic permitted (res/xml/network_security_config.xml):**
+
+```xml
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
+```
+
+**3. JavaScript signing bridge injection (JsInjectorClient.java / JSInitConfig.java:39):**
+
+The DApp browser automatically injects `window.ethereum` provider into every loaded page, exposing methods including `eth_sendTransaction`, `personal_sign`, `eth_signTypedData_v4`, and `eth_requestAccounts`.
+
+### Attack Scenario
+
+1. Attacker is on the same network as the victim (public WiFi, compromised router).
+2. Victim opens CoinEx Wallet DApp browser and navigates to any DApp.
+3. Attacker intercepts the connection and serves a fraudulent page:
+   - Over cleartext HTTP: no SSL warning shown at all (due to cleartextTrafficPermitted="true").
+   - Over HTTPS with invalid cert: victim sees "SSL Certificate Invalid" dialog, clicks "Approve".
+4. The fraudulent page receives the `window.ethereum` provider injection.
+5. Attacker's JavaScript calls `eth_sendTransaction` with a malicious transaction.
+6. Victim sees a transaction confirmation prompt. If the page mimics a legitimate DApp, victim may approve.
+
+### Impact
+
+- Unauthorized transaction signing via MITM
+- Fund theft (tokens, NFTs transferred to attacker addresses)
+- Credential leakage via `personal_sign`
+
+### Note
+
+The app's other WebView (`BaseHybridActivity`) does NOT override `onReceivedSslError` (uses default cancel behavior), confirming the DApp browser's behavior is an isolated insecure design choice.
+
+### Suggested Fix
+
+1. Replace `sslErrorHandler.proceed()` with `sslErrorHandler.cancel()` — show an error page instead of a bypassable dialog.
+2. Set `cleartextTrafficPermitted="false"` — DApp browsers should only load HTTPS content.
+3. Pin certificates for critical domains (API, RPC proxies).
+
+### References
+
+- CWE-295: Improper Certificate Validation
+- CWE-319: Cleartext Transmission of Sensitive Information
+- Google Android Security Tips: https://developer.android.com/privacy-and-security/security-tips#ssl
+
+---
+
+I am available to assist with reproduction if needed. Looking forward to your response within the 7-day window as per the bounty program guidelines.
+
+Best regards,
+Dani Al Fandi
